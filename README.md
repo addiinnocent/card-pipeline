@@ -14,6 +14,67 @@ Two commands, one file you write:
 No model draws a card here. A model may *propose* a card's text; the face
 is a fixed layout filled from data.
 
+The pipeline is made to be **driven by an AI agent**: a coding agent that
+runs the commands, reads the proposals and shows you the candidates, while
+you decide. And its usual starting point is **a picture** — an original
+artwork, a freely licensed one, or an AI-generated image — that it turns
+into a finished card. Both are described below.
+
+## Use it with an AI agent
+
+Every step is a command with plain-text output and files as results, so an
+agent such as Claude Code can do the whole round for you. You say what you
+want ("make a card from this picture for the Tide faction, something
+defensive") and the agent:
+
+1. runs `design` with your picture, faction and wish as the `--prompt`;
+2. reads the proposal file and the verdict of each variant (`ok`,
+   `ok, check`, `REJECTED`) — the gate has already thrown out anything your
+   game cannot play;
+3. runs `render --proposal <slug>` and shows you the variants as real card
+   faces, side by side;
+4. on your choice, writes the card into your card data and runs `render`;
+5. runs your tests, so a card the engine cannot read never lands.
+
+What makes this safe to hand to an agent is the split of roles: **a model
+proposes, your rules reader checks, a person approves.** The agent cannot
+talk a card past the gate, and nothing becomes card data without your word.
+
+Good to tell your agent once (for example in its project instructions):
+
+- where the game file is, and that `--dry-run` shows a request without
+  sending or costing anything;
+- that proposals are files in `out.proposals` and stay there until approved;
+- that a real `design` run calls the Anthropic API and is billed — the agent
+  should say what it is about to run;
+- your rule for approval: always show the rendered variants and wait.
+
+You can run every command by hand as well; nothing requires an agent.
+
+## From a picture to a card
+
+Any image works as the start of a new card: your own artwork, a freely
+licensed one, or an image made with an AI image generator. The pipeline
+does not make pictures — it takes one and designs the card around it.
+
+```bash
+card-pipeline design --art art/harbour-at-dawn.png --faction tide --prompt "a cheap defensive unit"
+card-pipeline render --proposal new-harbour-at-dawn
+```
+
+- `design --art` shows the model the picture and asks for complete cards
+  that fit it: name, type, cost, stats and rules text, in your game's
+  notation. `--faction`, `--type` and `--prompt` narrow it; leave them out
+  and the picture decides.
+- The variants are stored as `new-<image name>.json` in `out.proposals`;
+  `render --proposal` prints each one as a PNG beside it.
+- A new card is yours to add: put the chosen variant into your card data
+  with the picture as its `art`, then run `render`. (`--apply` writes
+  approved texts for cards that already exist.)
+- Say where the picture comes from in the card's `credit` lines — the
+  artist and licence of an artwork, or that an image is AI-generated. The
+  credit is printed on every face.
+
 ## Try it
 
 ```bash
