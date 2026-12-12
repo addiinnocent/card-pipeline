@@ -1,0 +1,41 @@
+{
+  "name": "card-pipeline",
+  "version": "0.2.0",
+  "description": "Artwork and card data in, printed card faces out — plus a model-assisted design step that is gated by your game's own rules reader.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "card-pipeline": "./bin/card-pipeline.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "example",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "example": "node bin/card-pipeline.js render --game example/game.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0",
+    "sharp": "^0.35.6",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.12",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
