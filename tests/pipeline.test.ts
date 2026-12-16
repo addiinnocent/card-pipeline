@@ -19,6 +19,15 @@ import {
   plainFace,
   plainTextLines,
   printHash,
+  printPath,
+  CheckError,
+  allValid,
+  checkCards,
+  checkProposal,
+  checkProposalFile,
+  proposalOf,
+  recheckedFile,
+  type ProposalFile,
   proposalsSchema,
   rasterFace,
   readManifest,
@@ -43,13 +52,19 @@ describe('the face', () => {
   it('carries the name, type line, cost, stats, every text line and the credit', () => {
     const svg = cardPrintSvg(cardFace(game, card('Harbour Watch')), null);
     expect(svg).toContain('Harbour Watch');
-    expect(svg).toContain('UNIT — SOLDIER');
-    expect(svg).toContain('>Guard<');
-    expect(svg).toContain('Must be attacked before anything else.');
+    expect(svg).toContain('Unit · Soldier');
+    expect(svg).toMatch(/>Guard –<.*>Must be attacked/);
     expect(svg).toContain('ATTACK');
     expect(svg).toContain('DEFENCE');
     expect(svg).toContain('THE TIDE');
     expect(svg).toContain('Art: none yet');
+  });
+
+  it('a long credit is set smaller, never cut — the licence stands at its end', () => {
+    const line = `${'A very long source '.repeat(5)}· CC BY-SA 4.0`;
+    const svg = cardPrintSvg({ ...cardFace(game, card('Harbour Watch')), credit: ['Art: A', line] }, null);
+    expect(svg).toContain(`>${line}<`);
+    expect(svg).toContain('font-size="12" fill="#C9BF9F">Art: A<');
   });
 
   it('a card without stats has no badges; a tag replaces the gem', () => {
@@ -57,6 +72,14 @@ describe('the face', () => {
     expect(spell).not.toContain('ATTACK');
     const tagged = cardPrintSvg({ ...cardFace(game, card('Spark')), tag: 'RELIC' }, null);
     expect(tagged).toContain('>RELIC<');
+  });
+
+  it('a mark prints the set — its name beside the faction\'s', () => {
+    const plain = cardFace(game, card('Spark'));
+    expect(plain.mark).toBeNull();
+    const marked = { ...plain, mark: { name: 'First Tide' } };
+    expect(cardPrintSvg(marked, null)).toContain('·  FIRST TIDE<');
+    expect(printHash(marked)).not.toBe(printHash(plain));
   });
 
   it('escapes text — a name cannot break the picture', () => {
@@ -109,6 +132,36 @@ describe('rendering', () => {
   });
 });
 
+describe('prints are filed by set', () => {
+  it('a card that names its set is printed into that set\'s folder — and moves with it', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'card-pipeline-sets-'));
+    const one = game.cards()[0]!;
+    const inSet = (set: string | null): CardGame => {
+      const g: CardGame = Object.create(game) as CardGame;
+      g.out = { prints: out, proposals: out };
+      g.cards = () => [{ ...one, set }];
+      return g;
+    };
+    expect(printPath(one)).toBe(`${one.id}.webp`);
+    expect(printPath({ id: 'a', set: 'first' }, true)).toBe('first/a.s.webp');
+    await renderSet(inSet('first'));
+    expect(existsSync(resolve(out, 'first', `${one.id}.webp`))).toBe(true);
+    expect(existsSync(resolve(out, 'first', `${one.id}.s.webp`))).toBe(true);
+    expect(existsSync(resolve(out, `${one.id}.webp`))).toBe(false);
+    expect((await renderSet(inSet('first'))).rendered).toBe(0);
+    // the card changes its set: printed there, gone here
+    expect((await renderSet(inSet('second'))).rendered).toBe(1);
+    expect(existsSync(resolve(out, 'second', `${one.id}.webp`))).toBe(true);
+    expect(existsSync(resolve(out, 'first', `${one.id}.webp`))).toBe(false);
+    expect(existsSync(resolve(out, 'first', `${one.id}.s.webp`))).toBe(false);
+    // … and back to no set at all: the prints folder itself
+    expect((await renderSet(inSet(null))).rendered).toBe(1);
+    expect(existsSync(resolve(out, `${one.id}.webp`))).toBe(true);
+    expect(existsSync(resolve(out, 'second', `${one.id}.webp`))).toBe(false);
+    rmSync(out, { recursive: true, force: true });
+  });
+});
+
 describe('backdrops', () => {
   const dir = join(tmp, 'backdrops');
   mkdirSync(dir, { recursive: true });
@@ -120,9 +173,9 @@ describe('backdrops', () => {
       .composite([{ input: { create: { width: 100, height: 100, channels: 4, background: '#FF0000' } }, left: 150, top: 100 }])
       .png()
       .toFile(join(dir, 'cut-out.png'));
-  /** The pixel near the art window's top left corner — background, not figure. */
+  /** The pixel near the art window's top right corner — background, not figure. */
   const corner = async (face: CardFace, art: string): Promise<number[]> => {
-    const { data } = await (await rasterFace(face, art)).removeAlpha().extract({ left: 60, top: 60, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true });
+    const { data } = await (await rasterFace(face, art)).removeAlpha().extract({ left: 570, top: 60, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true });
     return [...data];
   };
   const near = (pixel: number[], [r, g, b]: number[]): boolean => Math.abs(pixel[0]! - r!) + Math.abs(pixel[1]! - g!) + Math.abs(pixel[2]! - b!) < 30;
@@ -212,6 +265,57 @@ describe('designing', () => {
 
   it('slugs are file names', () => {
     expect(slugOf("Borg's Keep")).toBe('borg-s-keep');
+  });
+});
+
+describe('checking — is a design valid? the gate alone, no model', () => {
+  const base = { name: 'Gull', faction: 'tide', type: 'Unit', subTypes: [], cost: 1, attack: 1, defense: 1, text: 'Flying.', flavour: '', rationale: '' };
+  /** The example game with some parts replaced (its own stay reachable). */
+  const withParts = (parts: Partial<CardGame>): CardGame => Object.assign(Object.create(game) as CardGame, parts);
+  const fileOf = (variants: ProposalFile['variants']): ProposalFile => ({ slug: 'gull', id: null, art: '', prompt: null, model: 'by hand', variants });
+
+  it('a design gets the gate\'s verdict and its own words', () => {
+    expect(checkProposal(game, base)).toMatchObject({ verdict: 'ok', drift: null, review: { errors: [], warnings: [] } });
+    expect(checkProposal(game, { ...base, attack: 6 }).verdict).toBe('ok, check');
+    const rejected = checkProposal(game, { ...base, text: 'Flying.\nDraw two cards.' });
+    expect(rejected.verdict).toBe('REJECTED');
+    expect(rejected.review.errors[0]).toMatch(/Draw two cards/);
+    expect(allValid([checkProposal(game, base), checkProposal(game, { ...base, attack: 6 })])).toBe(true);
+    expect(allValid([checkProposal(game, base), rejected])).toBe(false);
+  });
+
+  it('a proposal file: every variant, and where its stored verdict is out of date', () => {
+    const broken = { ...base, text: 'Draw two cards.' };
+    const file = fileOf([
+      { card: base, review: { errors: [], warnings: [] } },
+      // typed in by hand as fine — the gate disagrees
+      { card: broken, review: { errors: [], warnings: [] } },
+    ]);
+    const checked = checkProposalFile(game, file);
+    expect(checked.map((c) => c.verdict)).toEqual(['ok', 'REJECTED']);
+    expect(checked.map((c) => c.drift)).toEqual([null, { stored: 'ok' }]);
+    // the rewritten file holds the gate's reviews — and then nothing drifts
+    const fixed = recheckedFile(game, file);
+    expect(fixed.variants[1]!.review.errors.length).toBeGreaterThan(0);
+    expect(fixed.variants[1]!.card).toEqual(broken);
+    expect(checkProposalFile(game, fixed).every((c) => c.drift === null)).toBe(true);
+    expect(file.variants[1]!.review.errors).toEqual([]); // the input is left alone
+  });
+
+  it('the set: every card through the gate — but for what the game says is no design', () => {
+    const all = checkCards(game);
+    expect(all).toHaveLength(game.cards().length);
+    expect(allValid(all)).toBe(true);
+    expect(all.every((c) => c.drift === null)).toBe(true);
+    const one = game.cards()[0]!;
+    expect(checkCards(game, (c) => c.id === one.id).map((c) => c.card.name)).toEqual([one.name]);
+    expect(checkCards(withParts({ checkable: (c) => c.id !== one.id }))).toHaveLength(all.length - 1);
+    expect(proposalOf({ ...one, cost: null }).cost).toBe(0);
+  });
+
+  it('a game without a gate cannot be checked', () => {
+    expect(() => checkProposal(withParts({ review: undefined }), base)).toThrow(CheckError);
+    expect(() => checkCards(withParts({ review: undefined }))).toThrow(/no review/);
   });
 });
 

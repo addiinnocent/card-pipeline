@@ -43,6 +43,10 @@ export interface Card {
   art?: string | null;
   /** Up to two credit lines on the face (artist, source, licence). */
   credit?: string[];
+  /** The set (edition, expansion …) the card belongs to, as the game
+   *  names it — `face` may print its mark. A proposal file's `set` comes
+   *  here when a proposal is previewed. */
+  set?: string | null;
 }
 
 /** A card as the model proposes it (and as `review` judges it). */
@@ -75,22 +79,33 @@ export interface TextLine {
   rule: string;
 }
 
-/** A round stat badge in the face's lower right corner. */
+/** A stat on the face's lower right corner: the first of two is a round
+ *  seal, the last one a shield. */
 export interface Badge {
+  /** What the value is ("ATTACK") — not printed; the shape says it. */
   label: string;
   value: string;
   /** Fill colour (default: red for the first badge, blue for the second). */
   fill?: string;
 }
 
+/** A card's MARK — the set (edition, expansion …) it belongs to, printed
+ *  on the face beside the faction's name. */
+export interface Mark {
+  /** As printed ("FIRST EDITION"). */
+  name: string;
+}
+
 /** The parts of a face that differ by card type. */
 export interface FaceParts {
-  /** The value in the round gem (top right) — usually the cost. */
+  /** The value in the leaf (top left) — usually the cost. */
   gem?: string | null;
-  /** A word in a pill instead of the gem ("CITY", "TOKEN"). */
+  /** A word in the leaf instead of the value ("CITY", "TOKEN"). */
   tag?: string | null;
   /** At most two. */
   badges?: Badge[];
+  /** The set the card belongs to. */
+  mark?: Mark | null;
 }
 
 export interface CardGame {
@@ -121,6 +136,10 @@ export interface CardGame {
   /** The gate. A proposal with errors goes back to the model with these
    *  very words, so say what is wrong and what would be right. */
   review?(proposal: Proposal): Review;
+  /** Which cards of the set `check` reads through the gate. Default:
+   *  every card. Leave out what is not a design — a token an effect
+   *  makes, a card that is never cast. */
+  checkable?(card: Card): boolean;
   /** Extra sentences for the request when an EXISTING card gets its text
    *  ("Its printed body is 2/3 — keep it unless …"). */
   fixedNotes?(card: Card): string[];

@@ -111,6 +111,9 @@ export interface ProposalFile {
   art: string;
   prompt: string | null;
   model: string;
+  /** The set the card is meant for, as the game names it — a preview
+   *  prints that set's mark. Without one an existing card's own is used. */
+  set?: string | null;
   variants: ReviewedProposal[];
 }
 

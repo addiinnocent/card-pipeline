@@ -5,16 +5,19 @@
  *   card-pipeline design  [--game <file>] --card <name|id> | --faction <id> [--limit N] | --art <image>
  *                         [--type <type>] [--prompt "…"] [--variants 1-5] [--model <id>]
  *                         [--apply <n>] [--dry-run]
+ *   card-pipeline check   [--game <file>] [--proposal <slug> | --card <name|id> | --set] [--fix]
  *
  * `render` draws every missing or stale print. `design` asks a model for
  * card proposals and has the game review them; nothing becomes card data
- * without `--apply`. Credentials for `design`: `ant auth login`, or
- * ANTHROPIC_API_KEY in the environment.
+ * without `--apply`. `check` says whether a design is VALID — the game's
+ * gate alone: no model, no network, no cost. Credentials for `design`:
+ * `ant auth login`, or ANTHROPIC_API_KEY in the environment.
  */
 import Anthropic from '@anthropic-ai/sdk';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { CheckError, allValid, checkCards, checkProposalFile, recheckedFile, type CheckedCard } from './check.js';
 import { DEFAULT_MODEL, DesignError, designCard, designRequest, slugOf, verdictOf, type DesignJob, type ProposalFile } from './design.js';
 import type { Card, CardGame } from './game.js';
 import { loadGame } from './load.js';
@@ -49,6 +52,9 @@ const { values: args, positionals } = parseArgs({
     model: { type: 'string' },
     apply: { type: 'string' },
     'dry-run': { type: 'boolean', default: false },
+    // check
+    set: { type: 'boolean', default: false },
+    fix: { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h', default: false },
   },
 });
@@ -57,6 +63,7 @@ const USAGE = `usage:
   card-pipeline render [--game <file>] [--all] [--card <name|id>] [--proposal <slug>]
   card-pipeline design [--game <file>] (--card <name|id> | --faction <id> [--limit N] | --art <image>)
                        [--type <type>] [--prompt "…"] [--variants 1-5] [--model <id>] [--apply <n>] [--dry-run]
+  card-pipeline check  [--game <file>] [--proposal <slug> | --card <name|id> | --set] [--fix]
 
 Without --game, ./card-game.ts is used.`;
 
@@ -65,7 +72,7 @@ if (args.help || !command) {
   console.log(USAGE);
   process.exit(args.help ? 0 : 1);
 }
-if (command !== 'render' && command !== 'design') fail(`unknown command "${command}"\n${USAGE}`);
+if (command !== 'render' && command !== 'design' && command !== 'check') fail(`unknown command "${command}"\n${USAGE}`);
 
 // the game file: a script names it relative to its own package
 // (process.cwd()), a person relative to where they stand (INIT_CWD)
@@ -86,7 +93,8 @@ async function renderProposal(slug: string): Promise<void> {
   const source = proposal.id ? game.cards().find((c) => c.id === proposal.id) : undefined;
   for (const [i, { card }] of proposal.variants.entries()) {
     const target = resolve(game.out.proposals, `${slug}.${i + 1}.png`);
-    const face = cardFace(game, { ...card, id: `${slug}.${i + 1}`, credit: source?.credit });
+    // a preview wears the set the proposal names — or the card's own
+    const face = cardFace(game, { ...card, id: `${slug}.${i + 1}`, credit: source?.credit, set: proposal.set ?? source?.set ?? null });
     await (await rasterFace(face, proposal.art || null)).png().toFile(target);
     console.log(`proposal ${i + 1}: ${target}`);
   }
@@ -212,4 +220,67 @@ async function design(): Promise<void> {
   }
 }
 
-await (command === 'render' ? render() : design());
+// ── check ─────────────────────────────────────────────────────────────────────
+
+/** One checked design, as lines: the verdict, then the gate's own words. */
+function checkLines(checked: CheckedCard, label: string): string[] {
+  const { card, review, verdict, drift } = checked;
+  const body = card.attack != null && card.defense != null ? ` ${card.attack}/${card.defense}` : card.defense != null ? ` · ${card.defense}` : '';
+  return [
+    `  ${label}[${verdict}] ${card.name} — ${card.type} · cost ${card.cost}${body} · ${card.faction}`,
+    ...review.errors.map((e) => `       ✗ ${e}`),
+    ...review.warnings.map((w) => `       ! ${w}`),
+    ...(drift ? [`       ~ the file records "${drift.stored}" — the gate says "${verdict}" now`] : []),
+  ];
+}
+
+/** Is a design valid? The gate over proposal files (one, or all of them),
+ *  one card of the set, or the whole set. Exits 1 when anything is
+ *  rejected. */
+function check(): void {
+  try {
+    let checked: CheckedCard[] = [];
+    let drifted = 0;
+    if (args.set || args.card) {
+      let only: ((card: Card) => boolean) | undefined;
+      if (args.card) {
+        const card = findCard(args.card);
+        if (!card) fail(`no card named "${args.card}"`);
+        only = (c) => c.id === card.id;
+      }
+      checked = checkCards(game, only);
+      // the whole set: only what needs a look is listed
+      for (const c of checked) if (args.card || c.verdict !== 'ok') console.log(checkLines(c, '').join('\n'));
+    } else {
+      const dir = game.out.proposals;
+      const slugs = args.proposal
+        ? [args.proposal]
+        : existsSync(dir)
+          ? readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort()
+          : [];
+      if (slugs.length === 0) fail(`no proposal files in ${dir}`);
+      for (const slug of slugs) {
+        const path = resolve(dir, `${slug}.json`);
+        if (!existsSync(path)) fail(`no proposal file ${path}`);
+        const file = JSON.parse(readFileSync(path, 'utf8')) as ProposalFile;
+        const variants = checkProposalFile(game, file);
+        console.log(slug);
+        variants.forEach((c, i) => console.log(checkLines(c, `${i + 1}. `).join('\n')));
+        const stale = variants.filter((c) => c.drift).length;
+        drifted += stale;
+        if (stale > 0 && args.fix) writeFileSync(path, `${JSON.stringify(recheckedFile(game, file), null, 2)}\n`);
+        checked.push(...variants);
+      }
+    }
+    const count = (verdict: CheckedCard['verdict']): number => checked.filter((c) => c.verdict === verdict).length;
+    const record = drifted === 0 ? '' : args.fix ? ` — ${drifted} stored verdict(s) rewritten` : ` — ${drifted} stored verdict(s) out of date (--fix rewrites them)`;
+    console.log(`\ncard-pipeline: ${checked.length} checked — ${count('ok')} ok, ${count('ok, check')} ok with warnings, ${count('REJECTED')} rejected${record}`);
+    if (!allValid(checked)) process.exit(1);
+  } catch (error) {
+    if (error instanceof CheckError) fail(error.message);
+    throw error;
+  }
+}
+
+if (command === 'check') check();
+else await (command === 'render' ? render() : design());

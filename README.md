@@ -128,9 +128,10 @@ three-keyword notation and its gate.
 | `cards()` | both | Every card of the set. `id` is the print's file name. |
 | `out.prints`, `out.proposals` | both | Output folders, absolute or relative to the game file. |
 | `textLines(card)` | render | The rules text as printed lines — a bold `head` and an optional smaller `rule` (a keyword with its reminder). Default: one line per line of `text`. |
-| `face(card)` | render | The value in the gem (or a `tag` word such as `CITY` instead of it) and up to two stat badges. Default: the cost, and ATTACK / DEFENCE when the card has both. |
+| `face(card)` | render | The value in the leaf (or a `tag` word such as `CITY` instead of it) and up to two stat badges — and the card's `mark`, the set it belongs to (`{ name }`, printed beside the faction's). Default: the cost, and ATTACK / DEFENCE when the card has both; no mark. |
+| `checkable(card)` | check | Which cards of the set `check --set` reads through the gate. Default: all. Leave out what is not a design (a token an effect makes). |
 | `brief()` | design | The system prompt: the game in a paragraph, the exact notation, reference cards. Keep it identical between calls — it is sent as a cached prefix. |
-| `review(proposal)` | design | The gate: `errors` block a variant, `warnings` flag it for a human. Errors are sent back to the model verbatim, so say what would be right. |
+| `review(proposal)` | design, check | The gate: `errors` block a variant, `warnings` flag it for a human. Errors are sent back to the model verbatim, so say what would be right. |
 | `fixedNotes(card)` | design | Extra sentences when an existing card gets its text ("Its body is 2/3 — keep it"). |
 | `designable(card)` | design | Which cards a `--faction` batch picks up. Default: an empty `text`. |
 | `apply(card, proposal)` | `--apply` | Write an approved proposal into your card data. Without it, proposals stay files. |
@@ -144,6 +145,7 @@ if the engine cannot read a line, the proposal is not a card.
 card-pipeline render [--game <file>] [--all] [--card <name|id>] [--proposal <slug>]
 card-pipeline design [--game <file>] (--card <name|id> | --faction <id> [--limit N] | --art <image>)
                      [--type <type>] [--prompt "…"] [--variants 1-5] [--model <id>] [--apply <n>] [--dry-run]
+card-pipeline check  [--game <file>] [--proposal <slug> | --card <name|id> | --set] [--fix]
 ```
 
 Without `--game`, `./card-game.ts` is used.
@@ -153,14 +155,19 @@ Without `--game`, `./card-game.ts` is used.
 - No flags: every print that is missing or stale. `--all` re-renders
   everything; `--card` one card.
 - Output: `<id>.webp`, `<id>.s.webp` and `manifest.json` in `out.prints`.
+  A card that names its `set` is printed into that set's folder —
+  `out.prints/<set>/<id>.webp` (`printPath(card)`); a card that changes
+  its set leaves no copy behind. The manifest stays one file.
   The manifest holds a hash of each print's inputs (`printHash`, which
   includes the layout version), which is how a changed card is found.
 - A card without an artwork file prints a plain panel in its faction's
   colour, and the run says how many did.
-- A cut-out artwork (one with transparency) is drawn on its faction's
-  `backdrop`; replacing a backdrop file makes that faction's prints stale.
+- A cut-out artwork (one with transparency) stands on its faction's
+  `backdrop`, unless it is a scene (see *The face*); replacing a backdrop file makes that faction's prints stale.
 - `--proposal <slug>` previews a design run's variants as PNGs beside the
-  proposal file.
+  proposal file. A proposal file may name a `set`; it reaches your `face`
+  as `card.set`, so the preview can wear that set's mark (an existing
+  card's proposal uses the card's own).
 
 To fail a build on stale prints:
 
@@ -194,21 +201,52 @@ expect(stalePrints(game).map((c) => c.name)).toEqual([]);
   A design run sends the artwork, your brief and the request to the
   Anthropic API and is billed to that account.
 
+### check
+
+Is a card design VALID? `check` reads designs through your `review` and
+says so — the gate alone: no model, no network, no credentials, no cost,
+and the same answer every time.
+
+| Mode | Arguments | What is checked |
+|---|---|---|
+| Every proposal | *(none)* | Every variant of every file in `out.proposals`. |
+| One proposal | `--proposal <slug>` | The variants of that file — one you wrote by hand included. |
+| One card | `--card "<name or id>"` | That card of the set, as it is now. |
+| The set | `--set` | Every card your `checkable` lets through (default: all). Only what is not plainly `ok` is listed. |
+
+- Each design gets a verdict — `ok`, `ok, check` (warnings) or `REJECTED`
+  — followed by the gate's own sentences.
+- The command exits 1 when anything is rejected, so it can guard a build.
+  Warnings do not fail it.
+- A proposal file stores the review of the run that wrote it (or what was
+  typed in by hand). Where that record no longer matches the gate —
+  the rules moved, the file was edited — the line says so; `--fix`
+  rewrites the stored reviews. Nothing else in the file changes.
+- `check` judges whether a card is LEGAL in your game, not whether it is
+  balanced or fits its picture.
+
+A hand-written design is a proposal file with one variant: write it,
+`check --proposal <slug>`, then `render --proposal <slug>` to see it.
+
 ## As a library
 
 Everything the command does is exported:
 
 ```ts
-import { cardFace, cardPrintSvg, renderSet, stalePrints, designCard, designRequest, loadGame } from 'card-pipeline';
+import { cardFace, cardPrintSvg, renderSet, stalePrints, designCard, designRequest, checkProposal, checkCards, loadGame } from 'card-pipeline';
 ```
 
-- `cardFace(game, card)` → `cardPrintSvg(face, artHref)` — the face as an
-  SVG string (pure; no files).
+- `cardFace(game, card)` → `cardPrintSvg(face, pictures)` — the face as an
+  SVG string (pure; no files). `pictures` is `{ art, cutOut?, ground? }`,
+  data URIs, or null for a plain panel.
 - `renderSet(game, { all?, only?, onProgress? })`, `stalePrints(game)`,
   `rasterFace(face, artFile)`, `isCutOut(artFile)`, `facePrintHash(face)`
   (the print hash with the backdrop's content).
 - `designCard(client, game, job, options)` — one card's conversation, with
   an `Anthropic` client you construct; `designRequest`, `proposalsSchema`.
+- `checkProposal(game, proposal, stored?)`, `checkProposalFile(game, file)`,
+  `recheckedFile(game, file)`, `checkCards(game, only?)`, `allValid(checked)`
+  — the gate over designs (pure; no model, no files).
 - `loadGame(file, cwd)`, `anchorGame(game, root)`.
 
 The package ships TypeScript sources (no build step). Import it from
@@ -216,15 +254,21 @@ TypeScript run by `tsx`, Vitest, or a bundler.
 
 ## The face
 
-One fixed layout: artwork under the name, a gem (or a tag) in the corner,
-a type bar, the text box, up to two stat badges, the faction's name and two
-credit lines.
+One fixed layout: a dark frame with a metal line, the cost (or a tag) in a
+leaf at the top left, the name and type line at the foot of the artwork,
+the text on the faction's colour, up to two stats (a round seal and a
+shield; a lone one is the shield), the faction's name (and the set's) and
+two credit lines.
 
 Artwork painted on transparency — a creature with no background — is
 stood on its faction's `backdrop` picture (scaled to cover the artwork),
-so every cut-out of a faction shares one ground. An opaque artwork keeps
+so every cut-out of a faction shares one ground, and in front of the name
+plate. A cut-out that is nearly full is a SCENE with nibbled edges: it is
+trimmed, its gaps are filled from its own colours, and it fills the window.
+An opaque artwork keeps
 its own background; without a backdrop file a cut-out stands on the
-faction's `deep` colour. The text size steps down until the text fits. Changing the
+faction's `deep` colour. The text size steps down until the text fits,
+and a long credit line is set smaller, never cut. Changing the
 layout means editing `src/print.ts` and bumping `PRINT_LAYOUT`, which makes
 every print stale.
 

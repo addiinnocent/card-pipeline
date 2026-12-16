@@ -1,7 +1,7 @@
 {
   "name": "card-pipeline",
-  "version": "0.2.0",
-  "description": "Artwork and card data in, printed card faces out — plus a model-assisted design step that is gated by your game's own rules reader.",
+  "version": "0.3.0",
+  "description": "Artwork and card data in, printed card faces out \u2014 plus a model-assisted design step that is gated by your game's own rules reader.",
   "license": "MIT",
   "type": "module",
   "engines": {
